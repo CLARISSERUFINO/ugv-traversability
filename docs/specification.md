@@ -1,6 +1,6 @@
 # Specification: terrain traversability for a UGV, with a stereo camera, proprioceptive ground truth and fuzzy logic
 
-Draft 0.2. It turns the project presentation ("Estimativa de Trafegabilidade de Terreno
+Draft 0.3. It turns the project presentation ("Estimativa de Trafegabilidade de Terreno
 para UGV", Fuzzy Logic course, PUC-Rio) into a build plan, and connects it to the systems
 that already exist and are used as they are: the drone relay (`dji-relay`) and the
 capture system `ssl-aggregator`. This repository holds the new parts: the Pi-side
@@ -122,15 +122,40 @@ Missing for the label (section 7):
 ### 4.3 Stereo camera: PlayStation Eye (PS4 Camera)
 
 - Baseline about 8 cm; two images of 640×400 at 60 fps used (per the presentation).
-- **[VERIFY] TV2:** the camera has a proprietary connector and needs an adapter or a
-  modification to USB 3.0. It also needs its firmware loaded at every power-up (the OV580
-  bridge) before it appears as a standard V4L2 camera; the loader must work on the Pi 5
-  (arm64). The model (CUH-ZEY1 or CUH-ZEY2) and the adapter decide the details.
-- **[VERIFY] TV3:** the output is one side-by-side frame with both images; the exact
-  modes (sizes, frame rates, pixel format) are read with `v4l2-ctl --list-formats-ext`.
-- **[VERIFY] TV4:** exposure must be locked (presentation). Whether the camera exposes
-  manual exposure and gain controls through V4L2 is the first thing to check; if not,
-  this is a blocking issue for the protocol.
+- **Connection and firmware (TV2, answered on the bench):** a CUH-ZEY2 through the Sony
+  "PlayStation Camera Adaptor" (USB 3.0). At every power-up it shows as `05a9:0580`
+  ("USB Boot"); `ps4eye_init.py` with `firmware.bin` from the `ps4eye` project
+  (github.com/ps4eye/ps4eye) loads the firmware into the camera's RAM (nothing is
+  flashed), and it comes back as `05a9:058a` ("USB Camera-OV580"), a standard UVC camera
+  (`/dev/video0` on the Pi). The 2014 firmware, taken from a first-generation camera,
+  works on the CUH-ZEY2.
+- **Modes (TV3, answered):** YUYV only, both images side by side in one frame:
+
+  | Frame | Frame rates (fps) | Content |
+  |---|---|---|
+  | 3448×808 | 60, 30, 15, 8 | two 1280×800 images |
+  | **1748×408** | 120, **60**, 30, 15, 8 | a 48-px data column, then the left image (x 48–687) and the right image (x 688–1327), 640×400 each, then smaller copies |
+  | 898×200 | 240, 120, 60, 30 | two 320×192 images |
+
+  1748×408 at 60 fps: 600 frames captured with none lost (on a 2.4 A power bank, with
+  under-voltage; to be repeated on the official supply, TT1).
+- **Exposure (TV4, answered):** V4L2 offers only `auto_exposure` = Auto (0) or Shutter
+  Priority (2); `exposure_time_absolute` is inactive and refuses writes (the UVC driver
+  allows it in Manual only, which the camera does not offer), and the `gain` control has
+  no visible effect. But **Shutter Priority freezes the exposure in use**: with a partial
+  change of light, the image stayed at the new brightness (126 → 68 for 38 s), while in
+  Auto the same dimmer light gave 96: the camera had raised its exposure. (The light was a
+  smart RGB bulb, which flickers through colours for a few seconds after being switched
+  on; the short dips seen then come from the bulb, not from the camera.) The exposure
+  value cannot be read back. White balance is locked by
+  `white_balance_automatic=0` and `white_balance_temperature` (2800–6500 K).
+- **TD8 (decided by these results): exposure lock procedure**, at every power-up and before
+  every session, under the session's light: firmware load; white balance manual at a fixed
+  temperature; `auto_exposure=0` (Auto) streaming for a few seconds; then
+  `auto_exposure=2` (Shutter Priority), which keeps that exposure until the camera is
+  powered off. A new lock is needed when the light changes (sun ↔ shade sessions).
+- The metadata column of each frame does not carry a usable exposure value (no byte
+  tracks the brightness).
 
 ### 4.4 Raspberry Pi 5 (8 GB) + Hailo (26 TOPS)
 
@@ -152,9 +177,15 @@ drone's telemetry in the `drone` schema.
 
 ### 4.6 Network
 
-OpenWrt access point at 192.168.5.1. 5 GHz on channel 36 (80 MHz) for the phone and the
-Pi; 2.4 GHz on a fixed channel (1, 6 or 11, 20 MHz) for the ESP8266, WPA2; IGMP snooping
-on. The PC on Ethernet with a fixed address.
+A dedicated access point: 5 GHz on channels 36–48 for the phone and the Pi (away from the
+drone's 5.8 GHz link); 2.4 GHz on a fixed channel (1, 6 or 11, 20 MHz) for the ESP8266,
+WPA2. The PC on Ethernet with a fixed address, entered in the relay app.
+
+- **IGMP snooping off** (or an access point without it). On the OpenWrt access point
+  tried first, with snooping and its querier on, the robot's multicast stopped reaching
+  the PC for about 2 min every 6 min 24 s, each time right after one of the access
+  point's IGMP queries, although the PC answered every query (E5 and a 12-min check).
+  On an access point without snooping, 12 min with no packet lost.
 
 ## 5. Recording on the Pi
 
@@ -167,8 +198,9 @@ on. The PC on Ethernet with a fixed address.
   takes this; storing only a shorter window around each run, or a lossless compression,
   are options if the volume is a problem.
 - Each session in its own folder, named with its UTC start, as the other loggers do.
-- **TD7 (decided):** the Pi-side logger lives in this repository. **TV6:** its language is
-  open (C++23 with `ssl-aggregator`'s conventions, or Python), to be decided in P2.
+- **TD7 (decided):** the Pi-side logger lives in this repository.
+- **TD9 (decided):** the Pi-side logger is written in Python (numpy, the V4L2 tools); the
+  rate (60 stereo frames/s written raw, 100 telemetry packets/s) does not need C++.
 
 ## 6. Ground truth from the drone
 
@@ -272,10 +304,6 @@ drone's trajectory and the encoders.
 | # | Question | How |
 |---|---|---|
 | TV1 | IMU rate needed for vibration (100 Hz or higher over UART) | First vibration spectrum on gravel |
-| TV2 | PS4 Eye adapter and firmware loading on the Pi 5 | Bench |
-| TV3 | PS4 Eye modes, sizes, pixel format | `v4l2-ctl --list-formats-ext` |
-| TV4 | Manual exposure and gain on the PS4 Eye | Bench; blocking if absent |
-| TV6 | Pi logger's language | P2 |
 | TV7 | Latencies of the Pi's UART and frame timestamps | TT4 |
 | TV8 | Flight height, marker size, detection in vegetation | TT5 (the relay's E9, extended) |
 
