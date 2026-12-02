@@ -121,7 +121,7 @@ Missing for the label (section 7):
 
 ### 4.3 Stereo camera: PlayStation Eye (PS4 Camera)
 
-- Baseline about 8 cm; two images of 640×400 at 60 fps used (per the presentation).
+- Baseline about 8 cm; two images of 640×400, recorded at 30 fps (TD10, section 5).
 - **Connection and firmware (TV2, answered on the bench):** a CUH-ZEY2 through the Sony
   "PlayStation Camera Adaptor" (USB 3.0). At every power-up it shows as `05a9:0580`
   ("USB Boot"); `ps4eye_init.py` with `firmware.bin` from the `ps4eye` project
@@ -189,14 +189,21 @@ WPA2. The PC on Ethernet with a fixed address, entered in the relay app.
 
 ## 5. Recording on the Pi
 
-- **TD5 (proposed):** raw frames to the SSD, plus a metadata file per session:
+- **TD10 (decided): 30 fps, only the two 640×400 images.** From each 1748×408 frame
+  (captured at 30 fps) the logger keeps the left (x 48–687) and right (x 688–1327)
+  images in YUYV, 1280×400×2 bytes = 1.02 MB per frame, **about 31 MB/s, 1.8 GB per
+  minute**; the data column and the smaller copies are dropped. At 0.5 m/s the robot
+  moves 1.7 cm between frames, the label is computed over 1–2 s windows and the drone
+  records 30 fps: 60 fps would add data, not precision. (The presentation's 60 fps is
+  changed accordingly.)
+- Storage: the Pi's microSD (32 GB, SDR104) wrote 46.6 MB/s sustained (1 GB in 23 s), so
+  it takes 31 MB/s with some margin, but holds only about 11 min of recording. A USB 3.0
+  SSD is used for the collection (P7).
+- **TD5 (proposed):** raw frames (the two images, TD10) to the SSD, or to the microSD for
+  bench tests, plus a metadata file per session:
   - for each frame: index, the V4L2 buffer timestamp (`CLOCK_MONOTONIC`), the frame
     sequence number from the driver (to count drops);
   - for each UART packet: the receive time on the same clock, `packet_id`, the fields.
-- Data rate: a side-by-side frame of about 1748×408 in YUYV is about 1.4 MB, so about
-  86 MB/s at 60 fps, about 5 GB per minute [VERIFY with the real mode]. A USB 3.0 SSD
-  takes this; storing only a shorter window around each run, or a lossless compression,
-  are options if the volume is a problem.
 - Each session in its own folder, named with its UTC start, as the other loggers do.
 - **TD7 (decided):** the Pi-side logger lives in this repository.
 - **TD9 (decided):** the Pi-side logger is written in Python (numpy, the V4L2 tools); the
@@ -309,8 +316,10 @@ drone's trajectory and the encoders.
 
 ## 13. Tests and acceptance criteria
 
-- **TT1 Pi + PS4 Eye capture (bench):** 10 min of stereo at the chosen mode. *Accept:* no
-  dropped frames (driver sequence), exposure stays fixed, sustained SSD writes.
+- **TT1 Pi + PS4 Eye capture (bench, official power supply):** 10 min at 30 fps, the two
+  images written to the microSD (TD10). *Accept:* no dropped frames (driver sequence), no
+  under-voltage (`vcgencmd get_throttled`), exposure stays fixed after the lock
+  procedure (TD8), the write rate keeps up for the whole run.
 - **TT2 UART on the Pi (bench):** 10 min of the STM32 stream. *Accept:* no `packet_id`
   gaps; the same packets as `robot_logger` receives over Wi-Fi (except Wi-Fi losses).
 - **TT3 Stereo calibration:** checkerboard. *Accept:* reprojection error below 0.5 px
